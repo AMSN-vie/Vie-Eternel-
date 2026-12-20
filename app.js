@@ -23,15 +23,21 @@ async function api(action, args) {
 const rpc = (fn, args) => api('rpc', { fn, args: args || {} });
 
 /* ---------- état ---------- */
-const DEFAULT_SITE = { name: 'Action Missionnaire de Salut des Nations', short: 'AMSN', motto: 'Vie éternelle', leader_name: 'Edgar Brieuc NTSIE', leader_title: 'Dirigeant' };
+const DEFAULT_SITE = { name: 'Action Missionnaire de Salut des Nations', short: 'AMSN', motto: 'Vie éternelle', leader_name: 'Edgard Brieuc NTSIE', leader_title: 'Visionnaire', leader_initials: 'AP' };
 let DB = { cities: [], groups: [], posts: [], site: {} };
 let S = lsGet('amsn_session', null);           // { token, account }
 let P = Object.assign({ mode: 'all', groups: [], cities: [], seen: null, alerts: false }, lsGet('amsn_prefs', {}));
 if (!P.seen) { P.seen = new Date().toISOString(); lsSet('amsn_prefs', P); }
 let G = {}, C = {};
 let loaded = false, loadErr = false;
-const site = () => Object.assign({}, DEFAULT_SITE, DB.site || {});
-const savePrefs = () => lsSet('amsn_prefs', P);
+const site = () => {
+  const o = Object.assign({}, DEFAULT_SITE, DB.site || {});
+  if (/^Edgar\b/.test(o.leader_name || '')) o.leader_name = o.leader_name.replace(/^Edgar\b/, 'Edgard');   // ancienne orthographe enregistrée
+  if (!o.leader_title || o.leader_title === 'Dirigeant') o.leader_title = 'Visionnaire';
+  return o;
+};
+let pushT;
+const savePrefs = () => { lsSet('amsn_prefs', P); clearTimeout(pushT); if (P.alerts && P.push) pushT = setTimeout(() => syncPush(false), 1500); };
 
 function index() {
   G = {}; C = {};
@@ -40,7 +46,7 @@ function index() {
 }
 async function loadAll() {
   const d = await api('public');
-  DB.cities = d.cities || []; DB.groups = d.groups || []; DB.posts = d.posts || [];
+  DB.cities = d.cities || []; DB.groups = (d.groups || []).filter(g => g.kind !== 'cellule'); DB.posts = d.posts || [];
   DB.site = (d.site && d.site.value) || {};
   index();
 }
@@ -108,7 +114,7 @@ async function checkNew(first) {
     await reloadPosts();
     if (!first) {
       const fresh = DB.posts.filter(p => !before.has(p.id) && relevant(p) && p.type !== 'predication');
-      if (fresh.length && P.alerts) fresh.slice(0, 3).forEach(notify);
+      if (fresh.length && P.alerts && !P.push) fresh.slice(0, 3).forEach(notify);
       if (fresh.length) { renderTop(); if (/^#\/(annonces)?$|^$|^#\/$/.test(location.hash) || !location.hash) route(true); }
     }
   } catch (e) {}
@@ -123,11 +129,45 @@ async function notify(p) {
   } catch (e) {}
   try { new Notification(title, opts); } catch (e) {}
 }
+/* ---------- alertes : vraie notification, même site fermé (Web Push) ---------- */
+const pushOk = () => !!(CFG.vapid && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window);
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+function b64u8(b) {
+  const p = '='.repeat((4 - b.length % 4) % 4), r = atob((b + p).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(r, c => c.charCodeAt(0));
+}
+async function syncPush(ask) {
+  if (!pushOk()) return false;
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) {
+    if (!ask && Notification.permission !== 'granted') return false;
+    sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u8(CFG.vapid) });
+  }
+  await api('push_subscribe', { subscription: sub.toJSON(), prefs: { mode: P.mode, groups: P.groups, cities: P.cities } });
+  P.push = true; lsSet('amsn_prefs', P);
+  return true;
+}
 async function enableAlerts() {
   if (!('Notification' in window)) { toast('Votre navigateur ne gère pas les alertes', true); return; }
+  if (isIOS() && !isStandalone()) { toast('Sur iPhone : ajoutez d’abord le site à l’écran d’accueil', true); return; }
   const r = await Notification.requestPermission();
   P.alerts = r === 'granted'; savePrefs();
-  toast(P.alerts ? 'Alertes activées sur cet appareil' : 'Alertes refusées', !P.alerts);
+  if (P.alerts && pushOk()) {
+    try { await syncPush(true); toast('Alertes activées : vous serez prévenu même site fermé'); }
+    catch (e) { P.push = false; lsSet('amsn_prefs', P); toast('Alertes activées (site ouvert seulement)', true); }
+  } else toast(P.alerts ? 'Alertes activées sur cet appareil' : 'Alertes refusées', !P.alerts);
+  route(true);
+}
+async function disableAlerts() {
+  P.alerts = false; const had = P.push; P.push = false; lsSet('amsn_prefs', P);
+  try {
+    if (had && pushOk()) {
+      const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription();
+      if (sub) { const ep = sub.endpoint; await sub.unsubscribe(); await api('push_unsubscribe', { endpoint: ep }); }
+    }
+  } catch (e) {}
   route(true);
 }
 
@@ -149,7 +189,7 @@ function renderNav() {
 function toggleDrawer(force) {
   const d = $('#drawer');
   if (force === false || !d.hidden) { d.hidden = true; return; }
-  const links = [['', 'Accueil'], ['annonces', 'Annonces'], ['groupes', 'Assemblées et cellules'], ['cultes', 'Cultes et événements'], ['messages', 'Prédications'], ['dons', 'Dons'], ['contact', 'Contact'], ['notifications', 'Notifications'], [S ? 'espace' : 'connexion', S ? 'Mon espace' : 'Espace responsables']];
+  const links = [['', 'Accueil'], ['annonces', 'Annonces'], ['groupes', 'Assemblées'], ['cultes', 'Cultes et événements'], ['messages', 'Prédications'], ['dons', 'Dons'], ['contact', 'Contact'], ['notifications', 'Notifications'], [S ? 'espace' : 'connexion', S ? 'Mon espace' : 'Espace responsables']];
   d.innerHTML = '<nav>' + links.map(l => `<a href="#/${l[0]}">${l[1]}</a>`).join('') + '</nav>';
   d.hidden = false;
   d.onclick = e => { if (e.target === d || e.target.closest('a')) d.hidden = true; };
@@ -170,9 +210,8 @@ function postCard(p, opts) {
 }
 function groupCard(g) {
   const city = g.city_id && C[g.city_id] ? C[g.city_id].name : '';
-  const nCells = DB.groups.filter(x => x.parent_id === g.id).length;
   return `<a href="#/groupe/${g.id}" style="text-decoration:none;color:inherit"><div class="card"><span class="tag ${g.kind === 'cellule' ? 'g' : ''}">${g.kind === 'cellule' ? 'Cellule' : 'Assemblée'}</span>
-  <h3>${esc(g.name)}</h3><p>${esc([city, g.kind === 'assemblee' && nCells ? nCells + ' cellule' + (nCells > 1 ? 's' : '') : '', g.responsable].filter(Boolean).join(' · ') || g.description || '')}</p>${progressHtml(g)}</div></a>`;
+  <h3>${esc(g.name)}</h3><p>${esc([city, g.responsable].filter(Boolean).join(' · ') || g.description || '')}</p>${progressHtml(g)}</div></a>`;
 }
 function nextEvent() {
   const now = Date.now() - 3 * 3600e3;
@@ -198,10 +237,10 @@ function vHome() {
   ${culte}
   <section><h2>Dernières annonces</h2>${posts.length ? posts.map(p => postCard(p)).join('') : '<div class="empty">Aucune annonce pour le moment.</div>'}
   ${posts.length ? '<div class="btns2"><a class="btn sm ghost" href="#/annonces">Toutes les annonces</a></div>' : ''}</section>
-  ${gens.length ? `<section><h2>Nos assemblées et cellules</h2><div class="grid">${gens.map(groupCard).join('')}</div><div class="btns2"><a class="btn sm ghost" href="#/groupes">Voir tout${DB.cities.length ? ' · par ville' : ''}</a></div></section>` : ''}
+  ${gens.length ? `<section><h2>Nos assemblées</h2><div class="grid">${gens.map(groupCard).join('')}</div><div class="btns2"><a class="btn sm ghost" href="#/groupes">Voir tout${DB.cities.length ? ' · par ville' : ''}</a></div></section>` : ''}
   ${pred ? `<section><h2>Prédication récente</h2>${postCard(pred)}</section>` : ''}
   ${s.about ? `<section><h2>Qui sommes-nous</h2><div class="card"><p>${nl(s.about)}</p></div></section>` : ''}
-  ${s.leader_name ? `<section><h2>Le mot du dirigeant</h2><div class="card lead"><div class="av">${esc(s.leader_name.split(' ').filter(Boolean).slice(0, 2).map(x => x[0]).join('').toUpperCase())}</div><div><h3>${esc(s.leader_name)}</h3><p>${esc(s.leader_title || '')}</p>${s.leader_message ? `<p style="margin-top:6px">${nl(s.leader_message)}</p>` : ''}</div></div></section>` : ''}
+  ${s.leader_name ? `<section><h2>Le mot du visionnaire</h2><div class="card lead"><div class="av">${esc((s.leader_initials || 'AP').toUpperCase())}</div><div><h3>${esc(s.leader_name)}</h3><p>${esc(s.leader_title || '')}</p>${s.leader_message ? `<p style="margin-top:6px">${nl(s.leader_message)}</p>` : ''}</div></div></section>` : ''}
   ${(mtn || air) ? `<section style="padding-top:20px"><div class="don"><h2>Soutenir l’œuvre</h2>${s.dons_text ? `<p style="font-size:13.5px;opacity:.9">${nl(s.dons_text)}</p>` : ''}<div class="mm">${mtn ? `<div>MTN Mobile Money<b>${esc(mtn)}</b></div>` : ''}${air ? `<div>Airtel Money<b>${esc(air)}</b></div>` : ''}</div></div></section>` : ''}
   ${footerHtml()}`;
 }
@@ -223,32 +262,27 @@ function vGroupes() {
   const q = grpFilter.q.trim().toLowerCase();
   const ok = g => (!grpFilter.city || g.city_id === grpFilter.city) && (!q || (g.name + ' ' + (g.responsable || '')).toLowerCase().includes(q));
   const ass = DB.groups.filter(g => g.kind === 'assemblee' && ok(g)).sort((a, b) => b.is_general - a.is_general);
-  const cel = DB.groups.filter(g => g.kind === 'cellule' && ok(g));
   const cityOpts = '<option value="">Toutes les villes</option>' + DB.cities.map(c => `<option value="${c.id}" ${c.id === grpFilter.city ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
-  return `<div class="pg"><h1>Assemblées et cellules</h1><div class="lead2">Trouvez la communauté la plus proche de vous.</div>
+  return `<div class="pg"><h1>Assemblées</h1><div class="lead2">Trouvez la communauté la plus proche de vous.</div>
   ${DB.cities.length ? `<label for="fcity">Ville</label><select id="fcity">${cityOpts}</select>` : ''}
   <label for="fq">Rechercher</label><input id="fq" type="search" placeholder="Nom ou responsable" value="${esc(grpFilter.q)}">
   <div style="height:12px"></div>
   ${ass.length ? `<h2>Assemblées</h2>${ass.map(groupCard).join('')}` : ''}
-  ${cel.length ? `<h2 style="margin-top:14px">Cellules</h2>${cel.map(groupCard).join('')}` : ''}
-  ${!ass.length && !cel.length ? '<div class="empty">Aucun résultat pour cette recherche.</div>' : ''}</div>`;
+  ${!ass.length ? '<div class="empty">Aucun résultat pour cette recherche.</div>' : ''}</div>`;
 }
 function vGroupe(id) {
   const g = G[id]; if (!g) return '<div class="pg"><div class="empty">Groupe introuvable.</div></div>';
-  const ids = [g.id].concat(DB.groups.filter(x => x.parent_id === g.id).map(x => x.id));
+  const ids = [g.id];
   const posts = DB.posts.filter(p => p.type !== 'predication' && p.group_id && ids.includes(p.group_id)).sort(sortPosts);
-  const cells = DB.groups.filter(x => x.parent_id === g.id);
   const city = g.city_id && C[g.city_id] ? C[g.city_id].name : '';
-  const parent = g.parent_id && G[g.parent_id];
   const following = P.mode === 'all' || P.groups.includes(g.id) || g.is_general;
-  const kv = [['Ville', city], ['Rattachée à', parent ? `<a class="lnk" href="#/groupe/${parent.id}">${esc(parent.name)}</a>` : '', 1], ['Responsable', g.responsable], ['Contact', phoneLinks(g.phone), 1], ['Adresse', g.address], ['Réunions', g.schedule], ['Membres', g.members_count]].filter(r => r[1] !== '' && r[1] != null);
+  const kv = [['Ville', city], ['Responsable', g.responsable], ['Contact', phoneLinks(g.phone), 1], ['Adresse', g.address], ['Réunions', g.schedule], ['Membres', g.members_count]].filter(r => r[1] !== '' && r[1] != null);
   return `<div class="pg"><div class="card"><span class="tag ${g.kind === 'cellule' ? 'g' : ''}">${g.kind === 'cellule' ? 'Cellule' : 'Assemblée'}${g.is_general ? ' générale' : ''}</span>
   <h3 style="font-size:22px">${esc(g.name)}</h3>${g.description ? `<p>${nl(g.description)}</p>` : ''}
   ${kv.length ? `<div class="kv">${kv.map(r => `<b>${r[0]}</b><span>${r[2] ? r[1] : esc(r[1])}</span>`).join('')}</div>` : ''}
   ${progressHtml(g)}${g.progress_note ? `<p style="margin-top:8px">${nl(g.progress_note)}</p>` : ''}
   <div class="btns2">${g.is_general ? '<span class="hint">🔔 Les annonces de l’assemblée générale vous parviennent toujours.</span>' : `<button class="btn sm ${P.groups.includes(g.id) ? 'warn' : 'p'}" data-a="follow" data-v="${g.id}">${P.groups.includes(g.id) ? 'Ne plus suivre' : '🔔 Suivre ce groupe'}</button>`}</div>
   ${!g.is_general && P.mode === 'all' ? '<div class="hint">Vous recevez déjà tout. Choisissez « Sélection » dans Notifications pour ne suivre que certains groupes.</div>' : ''}</div>
-  ${cells.length ? `<h2>Cellules rattachées</h2>${cells.map(groupCard).join('')}` : ''}
   <h2 style="margin-top:10px">Annonces</h2>${posts.length ? posts.slice(0, 20).map(p => postCard(p)).join('') : '<div class="empty">Pas encore d’annonce.</div>'}</div>`;
 }
 function vCultes() {
@@ -274,22 +308,22 @@ function vDons() {
 }
 function vContact() {
   const s = site();
-  const rows = [['Dirigeant', s.leader_name], ['WhatsApp / Téléphone', s.phone ? phoneLinks(s.phone) : '', 1], ['E-mail', s.email ? `<a class="lnk" href="mailto:${esc(s.email)}">${esc(s.email)}</a>` : '', 1], ['Adresse', s.address], ['Facebook', safeUrl(s.facebook) ? `<a class="lnk" href="${esc(s.facebook)}" target="_blank" rel="noopener">Notre page</a>` : '', 1], ['YouTube', safeUrl(s.youtube) ? `<a class="lnk" href="${esc(s.youtube)}" target="_blank" rel="noopener">Notre chaîne</a>` : '', 1]].filter(r => r[1]);
+  const rows = [['Visionnaire', s.leader_name], ['WhatsApp / Téléphone', s.phone ? phoneLinks(s.phone) : '', 1], ['E-mail', s.email ? `<a class="lnk" href="mailto:${esc(s.email)}">${esc(s.email)}</a>` : '', 1], ['Adresse', s.address], ['Facebook', safeUrl(s.facebook) ? `<a class="lnk" href="${esc(s.facebook)}" target="_blank" rel="noopener">Notre page</a>` : '', 1], ['YouTube', safeUrl(s.youtube) ? `<a class="lnk" href="${esc(s.youtube)}" target="_blank" rel="noopener">Notre chaîne</a>` : '', 1]].filter(r => r[1]);
   return `<div class="pg"><h1>Contact</h1><div class="card"><div class="kv">${rows.map(r => `<b>${r[0]}</b><span>${r[2] ? r[1] : esc(r[1])}</span>`).join('')}</div></div>
   ${DB.cities.length ? `<h2 style="margin-top:12px">Villes où nous sommes présents</h2><div class="card"><p style="color:var(--ink)">${DB.cities.map(c => `<a class="lnk" href="#/groupes" data-a="city" data-v="${c.id}">${esc(c.name)}</a>`).join(' · ')}</p></div>` : ''}</div>`;
 }
 function vNotifs() {
   const list = DB.posts.filter(p => p.type !== 'predication' && relevant(p)).sort(sortPosts).slice(0, 15);
-  const ass = DB.groups.filter(g => g.kind === 'assemblee' && !g.is_general), cel = DB.groups.filter(g => g.kind === 'cellule');
+  const ass = DB.groups.filter(g => g.kind === 'assemblee' && !g.is_general);
   const chk = (a, id, label, on) => `<label class="fol"><input type="checkbox" data-a="pref-${a}" data-v="${id}" ${on ? 'checked' : ''}><span>${esc(label)}</span></label>`;
   return `<div class="pg"><h1>Notifications</h1>
   <div class="card"><h3>Que voulez-vous recevoir ?</h3>
   <div class="chips" style="margin-bottom:0"><button class="chip ${P.mode === 'all' ? 'on' : ''}" data-a="mode" data-v="all">Tout recevoir</button><button class="chip ${P.mode === 'custom' ? 'on' : ''}" data-a="mode" data-v="custom">Ma sélection</button></div>
   <p class="hint">👉 Les annonces de l’assemblée générale et celles « pour tous » vous parviennent <b>toujours</b>, quel que soit votre choix.</p>
   ${P.mode === 'custom' ? `<h3 style="margin-top:12px">Villes</h3>${DB.cities.length ? DB.cities.map(c => chk('city', c.id, c.name, P.cities.includes(c.id))).join('') : '<p>Aucune ville pour le moment.</p>'}
-  <h3 style="margin-top:12px">Assemblées</h3>${ass.length ? ass.map(g => chk('grp', g.id, g.name, P.groups.includes(g.id))).join('') : '<p>Aucune autre assemblée.</p>'}
-  <h3 style="margin-top:12px">Cellules</h3>${cel.length ? cel.map(g => chk('grp', g.id, g.name + (g.city_id && C[g.city_id] ? ' · ' + C[g.city_id].name : ''), P.groups.includes(g.id))).join('') : '<p>Aucune cellule.</p>'}` : ''}</div>
-  <div class="card"><h3>Alertes sur ce téléphone</h3><p>${P.alerts ? '✅ Activées : vous serez alerté des nouvelles annonces quand le site est ouvert ou en arrière-plan.' : 'Activez les alertes pour être prévenu des nouvelles annonces.'}</p>
+  <h3 style="margin-top:12px">Assemblées</h3>${ass.length ? ass.map(g => chk('grp', g.id, g.name, P.groups.includes(g.id))).join('') : '<p>Aucune autre assemblée.</p>'}` : ''}</div>
+  <div class="card"><h3>Alertes sur ce téléphone</h3><p>${P.alerts ? (P.push ? '✅ Activées : vous recevez les nouvelles annonces même quand le site est fermé.' : '✅ Activées : alertes quand le site est ouvert ou en arrière-plan.') : 'Activez les alertes pour être prévenu des nouvelles annonces, même site fermé.'}</p>
+  ${isIOS() && !isStandalone() ? '<p class="hint">🍎 <b>iPhone</b> : appuyez sur <b>Partager</b> puis <b>« Sur l’écran d’accueil »</b>, ouvrez le site depuis cette icône, puis activez les alertes.</p>' : ''}
   <div class="btns2">${P.alerts ? '<button class="btn sm warn" data-a="alerts-off">Désactiver</button>' : '<button class="btn sm p" data-a="alerts-on">🔔 Activer les alertes</button>'}</div></div>
   <h2 style="margin-top:6px">Pour vous</h2>${list.length ? list.map(p => postCard(p)).join('') : '<div class="empty">Aucune annonce.</div>'}</div>`;
 }
@@ -297,8 +331,8 @@ function vNotifs() {
 /* ---------- connexion & espace ---------- */
 function vConnexion() {
   if (S) { location.hash = '#/espace'; return ''; }
-  return `<div class="pg"><h1>Espace responsables</h1><div class="lead2">Réservé aux responsables d’assemblée, de cellule et au dirigeant. Votre identifiant et votre code vous ont été remis par le dirigeant.</div>
-  <form id="loginForm" class="card" autocomplete="off"><label for="lc">Identifiant</label><input id="lc" autocapitalize="characters" placeholder="Ex : CEL-1234" required>
+  return `<div class="pg"><h1>Espace responsables</h1><div class="lead2">Réservé aux responsables d’assemblée et au dirigeant. Votre identifiant et votre code vous ont été remis par le dirigeant.</div>
+  <form id="loginForm" class="card" autocomplete="off"><label for="lc">Identifiant</label><input id="lc" autocapitalize="characters" placeholder="Ex : ASM-1234" required>
   <label for="lp">Code secret</label><input id="lp" type="password" inputmode="text" required><button class="btn p full" type="submit">Se connecter</button>
   <p class="hint">Code oublié ? Demandez un nouveau code au dirigeant.</p></form></div>`;
 }
@@ -306,16 +340,16 @@ async function doLogin(e) {
   e.preventDefault();
   const btn = e.target.querySelector('button'); btn.disabled = true;
   try {
-    const r = await rpc('app_login', { p_code: $('#lc').value, p_pin: $('#lp').value });
+    const r = await rpc('app_login', { p_code: $('#lc').value.replace(/\s+/g, '').toUpperCase(), p_pin: $('#lp').value.trim() });
     if (r && r.error) { toast(r.error, true); return; }
-    S = { token: r.token, account: r.account }; lsSet('amsn_session', S);
+    S = { token: r.token, account: r.account }; lsSet('amsn_session', S); touch();
     toast('Bienvenue ' + r.account.display_name); location.hash = '#/espace';
   } catch (err) { toast(err.message, true); } finally { btn.disabled = false; }
 }
 async function call(fn, args) {
   try { return await rpc(fn, Object.assign({ p_token: S && S.token }, args)); }
   catch (e) {
-    if (/Session expirée|suspendu/.test(e.message)) { S = null; lsDel('amsn_session'); toast(e.message, true); location.hash = '#/connexion'; }
+    if (/session|expir|suspendu|non autoris|invalide/i.test(e.message)) { S = null; lsDel('amsn_session'); lsDel('amsn_last'); toast('Session fermée : ce compte s’est connecté sur un autre téléphone ou a été suspendu.', true); location.hash = '#/connexion'; }
     throw e;
   }
 }
@@ -355,7 +389,7 @@ function formData(form) {
 function destOptions() {
   const out = [];
   if (isAdmin()) out.push(['all', '📢 Toute la communauté']);
-  manageIds().forEach(id => { if (G[id]) out.push([id, (G[id].kind === 'cellule' ? '🟢 ' : '⛪ ') + G[id].name]); });
+  manageIds().forEach(id => { if (G[id]) out.push([id, '⛪ ' + G[id].name]); });
   return out;
 }
 function toLocalInput(iso) {
@@ -399,12 +433,9 @@ function vPublications() {
 function groupForm(g, admin) {
   g = g || {};
   const cities = [['', '— Aucune —']].concat(DB.cities.map(c => [c.id, c.name]));
-  const parents = [['', '— Aucune —']].concat(DB.groups.filter(x => x.kind === 'assemblee' && x.id !== g.id).map(x => [x.id, x.name]));
-  return `<form id="groupForm" class="card" data-id="${esc(g.id || '')}"><h3>${g.id ? 'Modifier : ' + esc(g.name) : 'Nouvelle assemblée ou cellule'}</h3>
-  ${admin ? field('Type', 'kind', g.kind || 'cellule', { type: 'select', opts: [['assemblee', 'Assemblée'], ['cellule', 'Cellule']] }) : ''}
+  return `<form id="groupForm" class="card" data-id="${esc(g.id || '')}"><h3>${g.id ? 'Modifier : ' + esc(g.name) : 'Nouvelle assemblée'}</h3>
   ${field('Nom', 'name', g.name, { req: 1 })}
   ${admin ? field('Ville', 'city_id', g.city_id || '', { type: 'select', opts: cities }) : ''}
-  ${admin ? field('Rattachée à l’assemblée', 'parent_id', g.parent_id || '', { type: 'select', opts: parents }) : ''}
   ${admin ? field('Assemblée générale (siège)', 'is_general', g.is_general, { type: 'checkbox' }) : ''}
   ${field('Responsable', 'responsable', g.responsable)}
   ${field('Téléphone / WhatsApp', 'phone', g.phone, { inputmode: 'tel' })}
@@ -421,6 +452,7 @@ function groupForm(g, admin) {
 async function submitGroup(e) {
   e.preventDefault();
   const f = e.target, d = formData(f), id = f.dataset.id || null;
+  d.kind = 'assemblee'; d.parent_id = '';
   const btn = f.querySelector('[type=submit]'); btn.disabled = true;
   try {
     await call('group_save', { p_id: id, p: d });
@@ -431,13 +463,13 @@ function vGroupesAdmin() {
   const edit = tabState.edit && tabState.edit.kind === 'group' ? (tabState.edit.id ? G[tabState.edit.id] : {}) : null;
   if (edit) return groupForm(edit, true);
   const list = DB.groups.slice().sort((a, b) => (b.is_general - a.is_general) || (a.kind === b.kind ? 0 : a.kind === 'assemblee' ? -1 : 1));
-  return `<div class="btns2" style="margin:0 0 12px"><button class="btn p sm" data-a="new-group">＋ Ajouter une assemblée ou une cellule</button></div>` +
+  return `<div class="btns2" style="margin:0 0 12px"><button class="btn p sm" data-a="new-group">＋ Ajouter une assemblée</button></div>` +
     list.map(g => `<div class="card"><span class="tag ${g.kind === 'cellule' ? 'g' : ''}">${g.kind === 'cellule' ? 'Cellule' : 'Assemblée'}${g.is_general ? ' générale' : ''}</span><h3>${esc(g.name)}</h3><p>${esc((g.city_id && C[g.city_id] ? C[g.city_id].name : 'Sans ville') + (g.parent_id && G[g.parent_id] ? ' · ' + G[g.parent_id].name : ''))}</p>
     <div class="btns2"><button class="btn sm ghost" data-a="edit-group" data-v="${g.id}">✏️ Modifier</button>${g.is_general ? '' : `<button class="btn sm warn" data-a="del-group" data-v="${g.id}">Supprimer</button>`}</div></div>`).join('');
 }
 function vVilles() {
   return `<form id="cityForm" class="card"><h3>Ajouter une ville</h3>${field('Nom de la ville', 'name', '', { req: 1 })}<button class="btn p full" type="submit">Ajouter</button></form>
-  ${DB.cities.length ? DB.cities.map(c => `<div class="card"><h3>${esc(c.name)}</h3><p>${DB.groups.filter(g => g.city_id === c.id).length} assemblée(s) / cellule(s)</p><div class="btns2"><button class="btn sm ghost" data-a="ren-city" data-v="${c.id}">✏️ Renommer</button><button class="btn sm warn" data-a="del-city" data-v="${c.id}">Supprimer</button></div></div>`).join('') : '<div class="empty">Aucune ville pour le moment.</div>'}`;
+  ${DB.cities.length ? DB.cities.map(c => `<div class="card"><h3>${esc(c.name)}</h3><p>${DB.groups.filter(g => g.city_id === c.id).length} assemblée(s)</p><div class="btns2"><button class="btn sm ghost" data-a="ren-city" data-v="${c.id}">✏️ Renommer</button><button class="btn sm warn" data-a="del-city" data-v="${c.id}">Supprimer</button></div></div>`).join('') : '<div class="empty">Aucune ville pour le moment.</div>'}`;
 }
 let ACC = null, newSecret = null;
 async function loadAccounts() { try { ACC = await call('admin_list_accounts', {}); } catch (e) { ACC = []; toast(e.message, true); } route(true); }
@@ -449,13 +481,13 @@ function waShare(acc) {
 }
 function vComptes() {
   if (!ACC) { loadAccounts(); return '<div class="sk"></div><div class="sk"></div>'; }
-  const roleOpts = [['assemblee', 'Responsable d’assemblée'], ['cellule', 'Responsable de cellule'], ['admin', 'Dirigeant (accès complet)']];
+  const roleOpts = [['assemblee', 'Responsable d’assemblée'], ['admin', 'Dirigeant (accès complet)']];
   const role = tabState.newRole || 'assemblee';
-  const gopts = DB.groups.filter(g => g.kind === (role === 'cellule' ? 'cellule' : 'assemblee')).map(g => [g.id, g.name + (g.city_id && C[g.city_id] ? ' · ' + C[g.city_id].name : '')]);
+  const gopts = DB.groups.filter(g => g.kind === 'assemblee').map(g => [g.id, g.name + (g.city_id && C[g.city_id] ? ' · ' + C[g.city_id].name : '')]);
   return `${newSecret ? `<div class="secret"><p><b>Compte créé pour ${esc(newSecret.name)}</b></p><p>Identifiant : <b>${esc(newSecret.code)}</b></p><p>Code secret : <b>${esc(newSecret.pin)}</b></p><p class="hint">⚠️ Ce code ne s’affichera plus. Notez-le ou envoyez-le maintenant.</p><div class="btns2"><a class="btn sm p" href="${esc(waShare(newSecret))}" target="_blank" rel="noopener">Envoyer par WhatsApp</a><button class="btn sm ghost" data-a="copy" data-v="${esc('Identifiant : ' + newSecret.code + ' / Code : ' + newSecret.pin)}">Copier</button><button class="btn sm ghost" data-a="hide-secret">Fermer</button></div></div>` : ''}
   <form id="accForm" class="card"><h3>Créer un compte responsable</h3>
   <label for="f_role">Rôle</label><select id="f_role" name="role" data-a="newrole">${roleOpts.map(o => `<option value="${o[0]}" ${o[0] === role ? 'selected' : ''}>${o[1]}</option>`).join('')}</select>
-  ${role !== 'admin' ? (gopts.length ? field(role === 'cellule' ? 'Cellule' : 'Assemblée', 'group_id', '', { type: 'select', opts: gopts }) : `<p class="hint">Créez d’abord ${role === 'cellule' ? 'une cellule' : 'une assemblée'} dans l’onglet Groupes.</p>`) : ''}
+  ${role !== 'admin' ? (gopts.length ? field('Assemblée', 'group_id', '', { type: 'select', opts: gopts }) : `<p class="hint">Créez d’abord une assemblée dans l’onglet Groupes.</p>`) : ''}
   ${field('Nom du responsable', 'name', '', { req: 1 })}${field('Téléphone / WhatsApp', 'phone', '', { inputmode: 'tel' })}
   <button class="btn p full" type="submit">Créer le compte</button></form>
   <h2 style="margin-top:14px">Comptes (${ACC.length})</h2>
@@ -465,7 +497,7 @@ function vComptes() {
 }
 const SITE_FIELDS = [
   ['name', 'Nom de la communauté'], ['short', 'Sigle'], ['motto', 'Devise'],
-  ['leader_name', 'Nom du dirigeant'], ['leader_title', 'Titre du dirigeant'], ['leader_message', 'Mot du dirigeant', 'textarea'],
+  ['leader_name', 'Nom du visionnaire'], ['leader_title', 'Titre du visionnaire'], ['leader_initials', 'Initiales affichées (ex : AP)'], ['leader_message', 'Mot du visionnaire', 'textarea'],
   ['about', 'Qui sommes-nous (présentation, vision)', 'textarea'], ['cultes', 'Horaires des cultes (une ligne par culte)', 'textarea'],
   ['address', 'Adresse du siège'], ['phone', 'WhatsApp / téléphone', 'tel'], ['email', 'E-mail'], ['facebook', 'Page Facebook (lien)'], ['youtube', 'Chaîne YouTube (lien)'],
   ['dons_text', 'Message pour les dons', 'textarea'], ['mtn_number', 'MTN Mobile Money : numéro', 'tel'], ['mtn_name', 'MTN Mobile Money : nom du titulaire'], ['airtel_number', 'Airtel Money : numéro', 'tel'], ['airtel_name', 'Airtel Money : nom du titulaire']
@@ -582,7 +614,7 @@ document.addEventListener('click', e => {
   else if (a === 'follow') { P.groups = P.groups.includes(v) ? P.groups.filter(x => x !== v) : P.groups.concat([v]); if (P.mode === 'all' && P.groups.length) { P.mode = 'custom'; toast('Mode « Ma sélection » activé'); } else toast(P.groups.includes(v) ? 'Vous suivez ce groupe' : 'Groupe retiré'); savePrefs(); route(true); }
   else if (a === 'mode') { P.mode = v; savePrefs(); route(true); }
   else if (a === 'alerts-on') enableAlerts();
-  else if (a === 'alerts-off') { P.alerts = false; savePrefs(); route(true); }
+  else if (a === 'alerts-off') disableAlerts();
   else if (a === 'copy') { (navigator.clipboard ? navigator.clipboard.writeText(v) : Promise.reject()).then(() => toast('Copié'), () => toast('Copie impossible', true)); }
   else if (a === 'retry') init();
   else if (a === 'logout') act(async () => { try { await rpc('app_logout', { p_token: S.token }); } catch (x) {} S = null; lsDel('amsn_session'); toast('Déconnecté'); location.hash = '#/'; });
@@ -600,7 +632,22 @@ document.addEventListener('click', e => {
   else if (a === 'hide-secret') { newSecret = null; route(true); }
 });
 window.addEventListener('hashchange', () => { toggleDrawer(false); const t = (location.hash.split('/')[2]) || ''; if (!/^#\/espace/.test(location.hash)) { tabState.edit = null; } route(); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden && loaded) checkNew(false); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { idleCheck(); if (loaded) checkNew(false); } });
+
+/* ---------- verrouillage : déconnexion après 5 min sans activité (tous les comptes) ---------- */
+const IDLE_MS = 5 * 60 * 1000;
+let lastTouch = 0;
+function touch() { const n = Date.now(); if (S && n - lastTouch > 3000) { lastTouch = n; lsSet('amsn_last', n); } }
+async function autoLogout() {
+  const t = S && S.token;
+  S = null; lsDel('amsn_session'); lsDel('amsn_last');
+  try { if (t) await rpc('app_logout', { p_token: t }); } catch (e) {}
+  toast('Session fermée après 5 minutes d’inactivité. Reconnectez-vous.', true);
+  if (/^#\/espace/.test(location.hash)) location.hash = '#/connexion'; else route(true);
+}
+function idleCheck() { if (S && Date.now() - lsGet('amsn_last', 0) > IDLE_MS) { autoLogout(); return true; } return false; }
+['click', 'touchstart', 'keydown', 'scroll', 'input'].forEach(ev => document.addEventListener(ev, touch, { passive: true, capture: true }));
+setInterval(idleCheck, 15000);
 
 /* ---------- démarrage ---------- */
 async function init() {
@@ -609,10 +656,12 @@ async function init() {
   loadErr = false;
   try {
     await loadAll();
+    if (S) idleCheck();
     if (S) { try { const me = await rpc('app_me', { p_token: S.token }); S.account = me; lsSet('amsn_session', S); } catch (e) { S = null; lsDel('amsn_session'); } }
     loaded = true;
   } catch (e) { loadErr = true; }
   renderTop(); route();
+  if (loaded && P.alerts && P.push && pushOk() && Notification.permission === 'granted') syncPush(false).catch(() => {});
 }
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('service-worker.js').catch(() => {});
 setInterval(() => { if (loaded && !document.hidden) checkNew(false); }, 300000);   // toutes les 5 min (économise les appels)
