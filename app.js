@@ -361,7 +361,7 @@ function manageIds() {
   if (a.role === 'assemblee') return [a.group_id].concat(DB.groups.filter(g => g.parent_id === a.group_id).map(g => g.id));
   return [a.group_id];
 }
-const roleLabel = r => ({ admin: 'Dirigeant', assemblee: 'Responsable d’assemblée', cellule: 'Responsable de cellule' }[r] || r);
+const roleLabel = r => ({ admin: 'Visionnaire', assemblee: 'Responsable d’assemblée', cellule: 'Responsable de cellule' }[r] || r);
 let tabState = {};
 function tabsFor() {
   const t = [['publier', 'Publier'], ['publications', 'Mes publications']];
@@ -488,7 +488,7 @@ function waShare(acc) {
 }
 function vComptes() {
   if (!ACC) { loadAccounts(); return '<div class="sk"></div><div class="sk"></div>'; }
-  const roleOpts = [['assemblee', 'Responsable d’assemblée'], ['admin', 'Dirigeant (accès complet)']];
+  const roleOpts = [['assemblee', 'Responsable d’assemblée'], ['admin', 'Visionnaire (accès complet)']];
   const role = tabState.newRole || 'assemblee';
   const gopts = DB.groups.filter(g => g.kind === 'assemblee').map(g => [g.id, g.name + (g.city_id && C[g.city_id] ? ' · ' + C[g.city_id].name : '')]);
   return `${newSecret ? `<div class="secret"><p><b>Compte créé pour ${esc(newSecret.name)}</b></p><p>Identifiant : <b>${esc(newSecret.code)}</b></p><p>Code secret : <b>${esc(newSecret.pin)}</b></p><p class="hint">⚠️ Ce code ne s’affichera plus. Notez-le ou envoyez-le maintenant.</p><div class="btns2"><a class="btn sm p" href="${esc(waShare(newSecret))}" target="_blank" rel="noopener">Envoyer par WhatsApp</a><button class="btn sm ghost" data-a="copy" data-v="${esc('Identifiant : ' + newSecret.code + ' / Code : ' + newSecret.pin)}">Copier</button><button class="btn sm ghost" data-a="hide-secret">Fermer</button></div></div>` : ''}
