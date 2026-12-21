@@ -24,7 +24,7 @@ const rpc = (fn, args) => api('rpc', { fn, args: args || {} });
 
 /* ---------- état ---------- */
 const DEFAULT_SITE = { name: 'Action Missionnaire de Salut des Nations', short: 'AMSN', motto: 'Vie éternelle', leader_name: 'Edgard Brieuc NTSIE', leader_title: 'Visionnaire', leader_initials: 'AP' };
-let DB = { cities: [], groups: [], posts: [], site: {} };
+let DB = { cities: [], groups: [], posts: [], site: {}, rem: [] };
 let S = lsGet('amsn_session', null);           // { token, account }
 let P = Object.assign({ mode: 'all', groups: [], cities: [], seen: null, alerts: false }, lsGet('amsn_prefs', {}));
 if (!P.seen) { P.seen = new Date().toISOString(); lsSet('amsn_prefs', P); }
@@ -46,11 +46,11 @@ function index() {
 }
 async function loadAll() {
   const d = await api('public');
-  DB.cities = d.cities || []; DB.groups = (d.groups || []).filter(g => g.kind !== 'cellule'); DB.posts = d.posts || [];
+  DB.cities = d.cities || []; DB.groups = (d.groups || []).filter(g => g.kind !== 'cellule'); DB.posts = d.posts || []; DB.rem = d.reminders || [];
   DB.site = (d.site && d.site.value) || {};
   index();
 }
-async function reloadPosts() { DB.posts = (await api('posts')).posts || []; }
+async function reloadPosts() { const d = await api('posts'); DB.posts = d.posts || []; DB.rem = d.reminders || []; }
 
 /* ---------- utilitaires ---------- */
 const toastEl = () => $('#toast');
@@ -365,6 +365,7 @@ const roleLabel = r => ({ admin: 'Dirigeant', assemblee: 'Responsable d’assemb
 let tabState = {};
 function tabsFor() {
   const t = [['publier', 'Publier'], ['publications', 'Mes publications']];
+  if (isAdmin()) t.unshift(['accueil', 'Accueil']);
   if (isAdmin()) t.push(['comptes', 'Comptes'], ['groupes', 'Groupes'], ['villes', 'Villes'], ['site', 'Site']);
   else t.push(['groupe', 'Mon groupe']);
   t.push(['profil', 'Mon profil']);
@@ -409,13 +410,19 @@ function vPublier(editId) {
   ${field('Lieu', 'place', e && e.place)}
   ${field('Lien (YouTube, Facebook, audio…)', 'url', e && e.url, { ph: 'https://' })}
   ${field('📌 Épingler en haut', 'pinned', e && e.pinned, { type: 'checkbox' })}
+  ${field('🔔 Rappeler tous les 2 jours', 'remind', e && DB.rem.includes(e.id), { type: 'checkbox' })}
+  ${field('Fin des rappels (si pas de date d’événement)', 'remind_until', '', { type: 'date' })}
+  <p class="hint">Un rappel part tous les 2 jours. Pour un événement avec une date, ils s’arrêtent le jour J ; sinon à la date de fin que vous choisissez (30 jours par défaut, 60 au maximum).</p>
   <button class="btn p full" type="submit">${e ? 'Enregistrer les changements' : 'Publier'}</button>
   ${e ? '<button class="btn ghost full" type="button" data-a="cancel-edit">Annuler</button>' : ''}</form>`;
 }
 async function submitPost(e) {
   e.preventDefault();
   const f = e.target, d = formData(f), id = f.dataset.id || null;
-  const payload = { type: d.type, scope: d.dest === 'all' ? 'all' : 'group', group_id: d.dest === 'all' ? null : d.dest, title: d.title, body: d.body, url: d.url, place: d.place, pinned: d.pinned, event_date: d.event_date ? new Date(d.event_date).toISOString() : null };
+  const payload = { type: d.type, scope: d.dest === 'all' ? 'all' : 'group', group_id: d.dest === 'all' ? null : d.dest, title: d.title, body: d.body, url: d.url, place: d.place, pinned: d.pinned, remind: !!d.remind, remind_until: d.remind_until || null, event_date: d.event_date ? new Date(d.event_date).toISOString() : null };
+  if (payload.remind && !payload.event_date && !payload.remind_until && !(id && DB.rem.includes(id))) {
+    if (!confirm('Vous n’avez pas fixé de date de fin pour les rappels.\n\nSans date, ils s’arrêteront automatiquement dans 30 jours.\n\nOK : continuer avec ces 30 jours.\nAnnuler : revenir pour choisir une date de fin.')) { const el = $('#f_remind_until'); if (el) el.focus(); return; }
+  }
   const btn = f.querySelector('[type=submit]'); btn.disabled = true;
   try {
     await call('post_save', { p_id: id, p: payload });
@@ -508,6 +515,27 @@ function vSite() {
   ${SITE_FIELDS.map(f => field(f[1], f[0], s[f[0]] || '', { type: f[2] === 'textarea' ? 'textarea' : 'text', inputmode: f[2] === 'tel' ? 'tel' : undefined })).join('')}
   <button class="btn p full" type="submit">Enregistrer</button></form>`;
 }
+let STATS = null;
+async function loadStats() {
+  try { STATS = await api('stats', { p_token: S.token }); }
+  catch (e) { STATS = { err: e.message }; if (/session|expir|refus/i.test(e.message)) { S = null; lsDel('amsn_session'); location.hash = '#/connexion'; return; } }
+  route(true);
+}
+function vAccueilAdmin() {
+  if (!STATS) { loadStats(); return '<div class="sk"></div><div class="sk"></div>'; }
+  if (STATS.err) return `<div class="empty">${esc(STATS.err)}<br><br><button class="btn p sm" data-a="stats-refresh">Réessayer</button></div>`;
+  const w = STATS.week, p = STATS.prev, a = STATS.abonnes, max = Math.max(1, ...STATS.days.map(d => d.visites));
+  const evo = (n, o) => o ? (n >= o ? '▲ ' : '▼ ') + Math.abs(Math.round((n - o) * 100 / o)) + ' % vs semaine dernière' : 'semaine dernière : ' + o;
+  return `<div class="stats">
+  <div class="stat"><b>${w.visiteurs}</b><span>Visiteurs cette semaine</span></div>
+  <div class="stat"><b>${w.visites}</b><span>Visites cette semaine<br>${esc(evo(w.visites, p.visites))}</span></div>
+  <div class="stat"><b>${p.visiteurs}</b><span>Visiteurs la semaine dernière</span></div>
+  <div class="stat"><b>${a.total}</b><span>Abonnés aux alertes<br>+${a.nouveaux7j} sur 7 jours</span></div></div>
+  <div class="card"><h3>Visites des 7 derniers jours</h3><div class="spark">${STATS.days.map(d => `<div><i style="height:${Math.round(d.visites * 60 / max)}px"></i>${d.visites}<br>${esc(new Date(d.day + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'short' }))}</div>`).join('')}</div></div>
+  <div class="card"><h3>Abonnés aux alertes</h3><p>${a.tout} reçoivent tout · ${a.selection} ont choisi une sélection</p>
+  <p class="hint">Un visiteur = un appareil, compté une fois par jour. Les abonnés sont les téléphones qui ont activé les alertes.</p>
+  <div class="btns2"><button class="btn sm ghost" data-a="stats-refresh">↻ Actualiser</button></div></div>`;
+}
 function vProfil() {
   const a = S.account;
   return `<div class="card"><span class="tag">${esc(roleLabel(a.role))}</span><h3 style="margin-top:6px">${esc(a.display_name)}</h3><p>Identifiant : <b>${esc(a.code)}</b>${a.group_id && G[a.group_id] ? ' · ' + esc(G[a.group_id].name) : ''}</p></div>
@@ -517,11 +545,12 @@ function vProfil() {
 }
 function vEspace(tab) {
   if (!S) { location.hash = '#/connexion'; return ''; }
-  const tabs = tabsFor(); tab = tab || 'publier';
+  const tabs = tabsFor(); tab = tab || (isAdmin() ? 'accueil' : 'publier');
   if (!tabs.some(t => t[0] === tab)) tab = 'publier';
   const a = S.account;
   let body = '';
-  if (tab === 'publier') body = vPublier(tabState.edit && tabState.edit.kind === 'post' ? tabState.edit.id : null);
+  if (tab === 'accueil') body = vAccueilAdmin();
+  else if (tab === 'publier') body = vPublier(tabState.edit && tabState.edit.kind === 'post' ? tabState.edit.id : null);
   else if (tab === 'publications') body = vPublications();
   else if (tab === 'groupe') body = a.group_id && G[a.group_id] ? groupForm(G[a.group_id], false) : '<div class="empty">Aucun groupe n’est rattaché à votre compte. Contactez le dirigeant.</div>';
   else if (tab === 'groupes') body = vGroupesAdmin();
@@ -629,6 +658,7 @@ document.addEventListener('click', e => {
   else if (a === 'suspend' || a === 'activate') act(async () => { await call('admin_set_status', { p_id: v, p_status: a === 'suspend' ? 'suspended' : 'active' }); toast(a === 'suspend' ? 'Compte suspendu' : 'Compte réactivé'); ACC = null; route(true); });
   else if (a === 'reset-pin') { if (confirm('Générer un nouveau code pour ce compte ?')) act(async () => { const r = await call('admin_reset_pin', { p_id: v }); const acc = ACC.find(x => x.id === v); newSecret = { code: acc.code, pin: r.pin, name: acc.display_name, phone: acc.phone }; route(true); window.scrollTo(0, 0); }); }
   else if (a === 'del-acc') { if (confirm('Supprimer définitivement ce compte ?')) act(async () => { await call('admin_delete_account', { p_id: v }); toast('Compte supprimé'); ACC = null; route(true); }); }
+  else if (a === 'stats-refresh') { STATS = null; route(true); }
   else if (a === 'hide-secret') { newSecret = null; route(true); }
 });
 window.addEventListener('hashchange', () => { toggleDrawer(false); const t = (location.hash.split('/')[2]) || ''; if (!/^#\/espace/.test(location.hash)) { tabState.edit = null; } route(); });
@@ -649,6 +679,13 @@ function idleCheck() { if (S && Date.now() - lsGet('amsn_last', 0) > IDLE_MS) { 
 ['click', 'touchstart', 'keydown', 'scroll', 'input'].forEach(ev => document.addEventListener(ev, touch, { passive: true, capture: true }));
 setInterval(idleCheck, 15000);
 
+/* ---------- compteur de visites (anonyme : un identifiant aléatoire par appareil, compté une fois par jour) ---------- */
+function visit() {
+  let v = lsGet('amsn_vid', null);
+  if (!v) { v = Array.from(crypto.getRandomValues(new Uint8Array(12)), x => (x % 36).toString(36)).join(''); lsSet('amsn_vid', v); }
+  api('visit', { v }).catch(() => {});
+}
+
 /* ---------- démarrage ---------- */
 async function init() {
   renderTop(); renderNav(); route();
@@ -656,6 +693,7 @@ async function init() {
   loadErr = false;
   try {
     await loadAll();
+    visit();
     if (S) idleCheck();
     if (S) { try { const me = await rpc('app_me', { p_token: S.token }); S.account = me; lsSet('amsn_session', S); } catch (e) { S = null; lsDel('amsn_session'); } }
     loaded = true;
