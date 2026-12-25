@@ -183,13 +183,13 @@ function renderTop() {
 }
 function renderNav() {
   const h = (location.hash || '#/').split('/')[1] || '';
-  const items = [['', '🏠', 'Accueil'], ['annonces', '📣', 'Annonces'], ['groupes', '⛪', 'Groupes'], ['messages', '🎬', 'Messages'], ['dons', '🙏', 'Dons']];
+  const items = [['', '🏠', 'Accueil'], ['annonces', '📣', 'Annonces'], ['groupes', '⛪', 'Groupes'], ['cultes', '📅', 'Cultes'], ['dons', '🙏', 'Dons']];
   $('#nav').innerHTML = items.map(i => `<a href="#/${i[0]}" class="${h === i[0] || (i[0] === 'groupes' && h === 'groupe') ? 'on' : ''}"><span>${i[1]}</span>${i[2]}</a>`).join('');
 }
 function toggleDrawer(force) {
   const d = $('#drawer');
   if (force === false || !d.hidden) { d.hidden = true; return; }
-  const links = [['', 'Accueil'], ['annonces', 'Annonces'], ['groupes', 'Assemblées'], ['cultes', 'Cultes et événements'], ['messages', 'Prédications'], ['dons', 'Dons'], ['contact', 'Contact'], ['notifications', 'Notifications'], [S ? 'espace' : 'connexion', S ? 'Mon espace' : 'Espace responsables']];
+  const links = [['', 'Accueil'], ['annonces', 'Annonces'], ['groupes', 'Assemblées'], ['cultes', 'Cultes et événements'], ['dons', 'Dons'], ['contact', 'Contact'], ['notifications', 'Notifications'], [S ? 'espace' : 'connexion', S ? 'Mon espace' : 'Espace responsables']];
   d.innerHTML = '<nav>' + links.map(l => `<a href="#/${l[0]}">${l[1]}</a>`).join('') + '</nav>';
   d.hidden = false;
   d.onclick = e => { if (e.target === d || e.target.closest('a')) d.hidden = true; };
@@ -230,7 +230,6 @@ function vHome() {
   }
   const posts = DB.posts.filter(p => p.type !== 'predication' && relevant(p)).sort(sortPosts).slice(0, 3);
   const gens = DB.groups.slice().sort((x, y) => (y.is_general - x.is_general) || (x.kind === y.kind ? 0 : x.kind === 'assemblee' ? -1 : 1)).slice(0, 4);
-  const pred = DB.posts.filter(p => p.type === 'predication').sort(sortPosts)[0];
   const mtn = s.mtn_number, air = s.airtel_number;
   return `<div class="hero"><img src="logo.png" alt="Logo"><h1><span class="a">${esc(a)}</span>${b ? `<span class="b">${esc(b)}</span>` : ''}</h1><div class="arc"></div>${s.motto ? `<p>${esc(s.motto)}</p>` : ''}
   <div class="btns"><a class="btn p" href="#/groupes">Nous rejoindre</a><a class="btn s" href="#/annonces">Les annonces</a></div></div>
@@ -238,7 +237,6 @@ function vHome() {
   <section><h2>Dernières annonces</h2>${posts.length ? posts.map(p => postCard(p)).join('') : '<div class="empty">Aucune annonce pour le moment.</div>'}
   ${posts.length ? '<div class="btns2"><a class="btn sm ghost" href="#/annonces">Toutes les annonces</a></div>' : ''}</section>
   ${gens.length ? `<section><h2>Nos assemblées</h2><div class="grid">${gens.map(groupCard).join('')}</div><div class="btns2"><a class="btn sm ghost" href="#/groupes">Voir tout${DB.cities.length ? ' · par ville' : ''}</a></div></section>` : ''}
-  ${pred ? `<section><h2>Prédication récente</h2>${postCard(pred)}</section>` : ''}
   ${s.about ? `<section><h2>Qui sommes-nous</h2><div class="card"><p>${nl(s.about)}</p></div></section>` : ''}
   ${s.leader_name ? `<section><h2>Le mot du visionnaire</h2><div class="card lead"><div class="av">${esc((s.leader_initials || 'AP').toUpperCase())}</div><div><h3>${esc(s.leader_name)}</h3><p>${esc(s.leader_title || '')}</p>${s.leader_message ? `<p style="margin-top:6px">${nl(s.leader_message)}</p>` : ''}</div></div></section>` : ''}
   ${(mtn || air) ? `<section style="padding-top:20px"><div class="don"><h2>Soutenir l’œuvre</h2>${s.dons_text ? `<p style="font-size:13.5px;opacity:.9">${nl(s.dons_text)}</p>` : ''}<div class="mm">${mtn ? `<div>MTN Mobile Money<b>${esc(mtn)}</b></div>` : ''}${air ? `<div>Airtel Money<b>${esc(air)}</b></div>` : ''}</div></div></section>` : ''}
@@ -295,10 +293,6 @@ function vCultes() {
   <h2>À venir</h2>${up.length ? up.map(p => postCard(p)).join('') : '<div class="empty">Aucun événement programmé.</div>'}
   ${past.length ? `<h2 style="margin-top:14px">Passés</h2>${past.map(p => postCard(p)).join('')}` : ''}</div>`;
 }
-function vMessages() {
-  const l = DB.posts.filter(p => p.type === 'predication').sort(sortPosts);
-  return `<div class="pg"><h1>Prédications</h1><div class="lead2">Messages à écouter ou à regarder.</div>${l.length ? l.map(p => postCard(p)).join('') : '<div class="empty">Pas encore de prédication.</div>'}</div>`;
-}
 function vDons() {
   const s = site();
   const box = (n, v) => v ? `<div class="card"><span class="tag">${n}</span><h3 style="font-size:24px;letter-spacing:1px">${esc(v)}</h3>${n === 'MTN Mobile Money' && s.mtn_name ? `<p>Nom : ${esc(s.mtn_name)}</p>` : ''}${n === 'Airtel Money' && s.airtel_name ? `<p>Nom : ${esc(s.airtel_name)}</p>` : ''}<div class="btns2"><button class="btn sm p" data-a="copy" data-v="${esc(v)}">Copier le numéro</button></div></div>` : '';
@@ -343,8 +337,49 @@ async function doLogin(e) {
     const r = await rpc('app_login', { p_code: $('#lc').value.replace(/\s+/g, '').toUpperCase(), p_pin: $('#lp').value.trim() });
     if (r && r.error) { toast(r.error, true); return; }
     S = { token: r.token, account: r.account }; lsSet('amsn_session', S); touch();
-    toast('Bienvenue ' + r.account.display_name); location.hash = '#/espace';
+    toast('Bienvenue ' + r.account.display_name); loadAvatars(); location.hash = '#/espace';
   } catch (err) { toast(err.message, true); } finally { btn.disabled = false; }
+}
+/* ---------- photos de profil ---------- */
+let AV = {};                                   // id du compte -> version de la photo
+const SBU = String(CFG.api || '').split('/functions/')[0];
+function avatar(a, size) {
+  const ini = String(a.display_name || '?').trim().split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
+  const st = `width:${size}px;height:${size}px;font-size:${Math.round(size / 3)}px`;
+  return `<span class="av2" style="${st}">${esc(ini)}${AV[a.id] ? `<img src="${SBU}/storage/v1/object/public/avatars/${esc(a.id)}.jpg?v=${AV[a.id]}" alt="" onerror="this.remove()">` : ''}</span>`;
+}
+async function loadAvatars() {
+  if (!S) return;
+  try { const r = await api('avatar_list', { p_token: S.token }); AV = (r && r.photos) || {}; route(true); } catch (e) { /* sans photos */ }
+}
+async function resizeImg(file) {
+  const url = URL.createObjectURL(file), img = new Image();
+  try { await new Promise((ok, ko) => { img.onload = ok; img.onerror = () => ko(new Error('Image illisible')); img.src = url; }); }
+  finally { URL.revokeObjectURL(url); }
+  const n = 256, m = Math.min(img.width, img.height), c = document.createElement('canvas');
+  c.width = c.height = n;
+  c.getContext('2d').drawImage(img, (img.width - m) / 2, (img.height - m) / 2, m, m, 0, 0, n, n);
+  return c.toDataURL('image/jpeg', 0.82);
+}
+function pickPhoto(id) {
+  const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*';
+  i.onchange = () => { if (i.files && i.files[0]) act(async () => {
+    toast('Envoi de la photo…');
+    const r = await api('avatar_set', { p_token: S.token, account_id: id, image: await resizeImg(i.files[0]) });
+    AV[id] = r.v; toast('Photo enregistrée'); route(true);
+  }); };
+  i.click();
+}
+function removePhoto(id) {
+  if (!confirm('Retirer cette photo ?')) return;
+  act(async () => { await api('avatar_set', { p_token: S.token, account_id: id, remove: true }); delete AV[id]; toast('Photo retirée'); route(true); });
+}
+async function ensureCity(txt) {
+  const norm = x => String(x || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  txt = String(txt || '').trim(); if (!txt) return '';
+  let c = DB.cities.find(x => norm(x.name) === norm(txt));
+  if (!c) { await call('admin_save_city', { p_id: null, p_name: txt }); await loadAll(); c = DB.cities.find(x => norm(x.name) === norm(txt)); }
+  return c ? c.id : '';
 }
 async function call(fn, args) {
   try { return await rpc(fn, Object.assign({ p_token: S && S.token }, args)); }
@@ -402,7 +437,7 @@ function vPublier(editId) {
   const e = editId ? DB.posts.find(p => p.id === editId) : null;
   const dest = destOptions();
   return `<form id="postForm" class="card" data-id="${esc(editId || '')}"><h3>${e ? 'Modifier la publication' : 'Nouvelle publication'}</h3>
-  ${field('Type', 'type', e ? e.type : 'annonce', { type: 'select', opts: [['annonce', 'Annonce'], ['evenement', 'Événement (culte, réunion…)'], ['predication', 'Prédication (audio / vidéo)']] })}
+  ${field('Type', 'type', e ? e.type : 'annonce', { type: 'select', opts: [['annonce', 'Annonce'], ['evenement', 'Événement (culte, réunion…)']] })}
   ${field('Pour qui ?', 'dest', e ? (e.scope === 'all' ? 'all' : e.group_id) : dest[0][0], { type: 'select', opts: dest })}
   ${field('Titre', 'title', e && e.title, { req: 1 })}
   ${field('Message', 'body', e && e.body, { type: 'textarea' })}
@@ -439,10 +474,10 @@ function vPublications() {
 }
 function groupForm(g, admin) {
   g = g || {};
-  const cities = [['', '— Aucune —']].concat(DB.cities.map(c => [c.id, c.name]));
+  const curCity = g.city_id && C[g.city_id] ? C[g.city_id].name : '';
   return `<form id="groupForm" class="card" data-id="${esc(g.id || '')}"><h3>${g.id ? 'Modifier : ' + esc(g.name) : 'Nouvelle assemblée'}</h3>
   ${field('Nom', 'name', g.name, { req: 1 })}
-  ${admin ? field('Ville', 'city_id', g.city_id || '', { type: 'select', opts: cities }) : ''}
+  ${admin ? field('Ville (à saisir)', 'city_name', curCity, { ph: 'Ex : Brazzaville' }).replace('<input ', '<input list="cityList" autocomplete="off" ') + `<datalist id="cityList">${DB.cities.map(c => `<option value="${esc(c.name)}">`).join('')}</datalist>` : ''}
   ${admin ? field('Assemblée générale (siège)', 'is_general', g.is_general, { type: 'checkbox' }) : ''}
   ${field('Responsable', 'responsable', g.responsable)}
   ${field('Téléphone / WhatsApp', 'phone', g.phone, { inputmode: 'tel' })}
@@ -460,8 +495,18 @@ async function submitGroup(e) {
   e.preventDefault();
   const f = e.target, d = formData(f), id = f.dataset.id || null;
   d.kind = 'assemblee'; d.parent_id = '';
+  const norm = x => String(x || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const cityTxt = String(d.city_name || '').trim(); delete d.city_name;
   const btn = f.querySelector('[type=submit]'); btn.disabled = true;
   try {
+    if (f.querySelector('#f_city_name')) {
+      if (!cityTxt) d.city_id = '';
+      else {
+        let c = DB.cities.find(x => norm(x.name) === norm(cityTxt));
+        if (!c) { await call('admin_save_city', { p_id: null, p_name: cityTxt }); await loadAll(); c = DB.cities.find(x => norm(x.name) === norm(cityTxt)); }
+        d.city_id = c ? c.id : '';
+      }
+    }
     await call('group_save', { p_id: id, p: d });
     await loadAll(); renderTop(); toast('Enregistré'); tabState.edit = null; route(true);
   } catch (err) { toast(err.message, true); } finally { btn.disabled = false; }
@@ -494,13 +539,13 @@ function vComptes() {
   return `${newSecret ? `<div class="secret"><p><b>Compte créé pour ${esc(newSecret.name)}</b></p><p>Identifiant : <b>${esc(newSecret.code)}</b></p><p>Code secret : <b>${esc(newSecret.pin)}</b></p><p class="hint">⚠️ Ce code ne s’affichera plus. Notez-le ou envoyez-le maintenant.</p><div class="btns2"><a class="btn sm p" href="${esc(waShare(newSecret))}" target="_blank" rel="noopener">Envoyer par WhatsApp</a><button class="btn sm ghost" data-a="copy" data-v="${esc('Identifiant : ' + newSecret.code + ' / Code : ' + newSecret.pin)}">Copier</button><button class="btn sm ghost" data-a="hide-secret">Fermer</button></div></div>` : ''}
   <form id="accForm" class="card"><h3>Créer un compte responsable</h3>
   <label for="f_role">Rôle</label><select id="f_role" name="role" data-a="newrole">${roleOpts.map(o => `<option value="${o[0]}" ${o[0] === role ? 'selected' : ''}>${o[1]}</option>`).join('')}</select>
-  ${role !== 'admin' ? (gopts.length ? field('Assemblée', 'group_id', '', { type: 'select', opts: gopts }) : `<p class="hint">Créez d’abord une assemblée dans l’onglet Groupes.</p>`) : ''}
+  ${role !== 'admin' ? field('Assemblée (à saisir)', 'group_name', '', { req: 1, ph: 'Ex : Assemblée de Poto-Poto' }).replace('<input ', '<input list="grpList" autocomplete="off" ') + `<datalist id="grpList">${gopts.map(o => `<option value="${esc(DB.groups.find(g => g.id === o[0]).name)}">`).join('')}</datalist>` + field('Ville (seulement si l’assemblée est nouvelle)', 'city_name', '', { ph: 'Ex : Brazzaville' }).replace('<input ', '<input list="cityList" autocomplete="off" ') + `<datalist id="cityList">${DB.cities.map(c => `<option value="${esc(c.name)}">`).join('')}</datalist>` : ''}
   ${field('Nom du responsable', 'name', '', { req: 1 })}${field('Téléphone / WhatsApp', 'phone', '', { inputmode: 'tel' })}
   <button class="btn p full" type="submit">Créer le compte</button></form>
   <h2 style="margin-top:14px">Comptes (${ACC.length})</h2>
   ${ACC.map(a => `<div class="card"><span class="tag">${esc(roleLabel(a.role))}</span> <span class="st ${a.status === 'active' ? 'ok' : 'no'}">${a.status === 'active' ? 'Actif' : 'Suspendu'}</span>
-  <h3 style="margin-top:6px">${esc(a.display_name)}</h3><p>${esc(a.code)}${a.group_name ? ' · ' + esc(a.group_name) : ''}${a.phone ? ' · ' + esc(a.phone) : ''}</p>
-  ${S.account.id === a.id ? '<p class="hint">C’est vous.</p>' : `<div class="btns2"><button class="btn sm ghost" data-a="${a.status === 'active' ? 'suspend' : 'activate'}" data-v="${a.id}">${a.status === 'active' ? '⏸ Suspendre' : '▶ Réactiver'}</button><button class="btn sm ghost" data-a="reset-pin" data-v="${a.id}">🔑 Nouveau code</button><button class="btn sm warn" data-a="del-acc" data-v="${a.id}">Supprimer</button></div>`}</div>`).join('')}`;
+  <div class="avrow" style="margin:6px 0">${avatar(a, 52)}<div><h3 style="margin:0">${esc(a.display_name)}</h3><p style="margin:0">${esc(a.code)}${a.group_name ? ' · ' + esc(a.group_name) : ''}${a.phone ? ' · ' + esc(a.phone) : ''}</p></div></div>
+  ${S.account.id === a.id ? '<p class="hint">C’est vous.</p>' : `<div class="btns2"><button class="btn sm ghost" data-a="${a.status === 'active' ? 'suspend' : 'activate'}" data-v="${a.id}">${a.status === 'active' ? '⏸ Suspendre' : '▶ Réactiver'}</button><button class="btn sm ghost" data-a="reset-pin" data-v="${a.id}">🔑 Nouveau code</button><button class="btn sm ghost" data-a="photo-pick" data-v="${a.id}">📷 Photo</button>${AV[a.id] ? `<button class="btn sm ghost" data-a="photo-del" data-v="${a.id}">Retirer la photo</button>` : ''}<button class="btn sm warn" data-a="del-acc" data-v="${a.id}">Supprimer</button></div>`}</div>`).join('')}`;
 }
 const SITE_FIELDS = [
   ['name', 'Nom de la communauté'], ['short', 'Sigle'], ['motto', 'Devise'],
@@ -538,7 +583,7 @@ function vAccueilAdmin() {
 }
 function vProfil() {
   const a = S.account;
-  return `<div class="card"><span class="tag">${esc(roleLabel(a.role))}</span><h3 style="margin-top:6px">${esc(a.display_name)}</h3><p>Identifiant : <b>${esc(a.code)}</b>${a.group_id && G[a.group_id] ? ' · ' + esc(G[a.group_id].name) : ''}</p></div>
+  return `<div class="card"><div class="avrow">${avatar(a, 84)}<div class="btns2"><button class="btn sm p" data-a="photo-pick" data-v="${a.id}">📷 ${AV[a.id] ? 'Changer ma photo' : 'Ajouter ma photo'}</button>${AV[a.id] ? `<button class="btn sm ghost" data-a="photo-del" data-v="${a.id}">Retirer</button>` : ''}</div></div><span class="tag">${esc(roleLabel(a.role))}</span><h3 style="margin-top:6px">${esc(a.display_name)}</h3><p>Identifiant : <b>${esc(a.code)}</b>${a.group_id && G[a.group_id] ? ' · ' + esc(G[a.group_id].name) : ''}</p></div>
   <form id="profForm" class="card"><h3>Mes informations</h3>${field('Nom', 'name', a.display_name, { req: 1 })}${field('Téléphone / WhatsApp', 'phone', a.phone || '', { inputmode: 'tel' })}<button class="btn p full" type="submit">Enregistrer</button></form>
   <form id="pinForm" class="card" autocomplete="off"><h3>Changer mon code secret</h3>${field('Ancien code', 'old', '', { type: 'password', req: 1 })}${field('Nouveau code (6 caractères minimum)', 'neu', '', { type: 'password', req: 1 })}<button class="btn p full" type="submit">Changer le code</button></form>
   <div class="btns2"><button class="btn warn full" data-a="logout">Se déconnecter</button></div>`;
@@ -558,7 +603,7 @@ function vEspace(tab) {
   else if (tab === 'comptes') body = vComptes();
   else if (tab === 'site') body = vSite();
   else if (tab === 'profil') body = vProfil();
-  return `<div class="pg"><h1>Mon espace</h1><div class="lead2">${esc(roleLabel(a.role))} · ${esc(a.display_name)}</div>
+  return `<div class="pg"><div class="avrow">${avatar(a, 56)}<div><h1 style="margin:0">Mon espace</h1><div class="lead2" style="margin:0">${esc(roleLabel(a.role))} · ${esc(a.display_name)}</div></div></div>
   <div class="tabs">${tabs.map(t => `<a href="#/espace/${t[0]}" class="${t[0] === tab ? 'on' : ''}">${t[1]}</a>`).join('')}</div>${body}</div>`;
 }
 
@@ -576,7 +621,7 @@ function route(keepScroll) {
   else if (r === 'groupes') html = vGroupes();
   else if (r === 'groupe') html = vGroupe(arg);
   else if (r === 'cultes') html = vCultes();
-  else if (r === 'messages') html = vMessages();
+  else if (r === 'messages') { location.replace('#/'); return; }
   else if (r === 'dons') html = vDons();
   else if (r === 'contact') html = vContact();
   else if (r === 'notifications') html = vNotifs();
@@ -602,7 +647,21 @@ document.addEventListener('submit', e => {
   if (id === 'cityForm') return act(async () => { await call('admin_save_city', { p_id: null, p_name: formData(e.target).name }); await loadAll(); toast('Ville ajoutée'); route(true); });
   if (id === 'accForm') return act(async () => {
     const d = formData(e.target);
-    const r = await call('admin_create_account', { p_role: d.role, p_group_id: d.group_id || null, p_name: d.name, p_phone: d.phone });
+    let gid = null;
+    if (d.role !== 'admin') {
+      const norm = x => String(x || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''), nm = String(d.group_name || '').trim();
+      if (!nm) throw new Error('Saisissez le nom de l’assemblée');
+      let g = DB.groups.find(x => x.kind === 'assemblee' && norm(x.name) === norm(nm));
+      if (!g) {
+        if (!confirm('L’assemblée « ' + nm + ' » n’existe pas encore.\nLa créer maintenant ?')) return;
+        const city_id = await ensureCity(d.city_name);
+        await call('group_save', { p_id: null, p: { name: nm, kind: 'assemblee', parent_id: '', city_id, is_general: false, responsable: d.name, phone: d.phone, address: '', schedule: '', description: '', members_count: '', progress_title: '', progress_pct: 0, progress_note: '' } });
+        await loadAll(); g = DB.groups.find(x => x.kind === 'assemblee' && norm(x.name) === norm(nm));
+        if (!g) throw new Error('Création de l’assemblée impossible');
+      }
+      gid = g.id;
+    }
+    const r = await call('admin_create_account', { p_role: d.role, p_group_id: gid, p_name: d.name, p_phone: d.phone });
     newSecret = { code: r.code, pin: r.pin, name: d.name, phone: d.phone };
     ACC = null; await loadAll(); route(true);
   });
@@ -646,6 +705,8 @@ document.addEventListener('click', e => {
   else if (a === 'alerts-off') disableAlerts();
   else if (a === 'copy') { (navigator.clipboard ? navigator.clipboard.writeText(v) : Promise.reject()).then(() => toast('Copié'), () => toast('Copie impossible', true)); }
   else if (a === 'retry') init();
+  else if (a === 'photo-pick') pickPhoto(v);
+  else if (a === 'photo-del') removePhoto(v);
   else if (a === 'logout') act(async () => { try { await rpc('app_logout', { p_token: S.token }); } catch (x) {} S = null; lsDel('amsn_session'); toast('Déconnecté'); location.hash = '#/'; });
   else if (a === 'cancel-edit') { tabState.edit = null; route(true); }
   else if (a === 'edit-post') { tabState.edit = { kind: 'post', id: v }; if (location.hash === '#/espace/publier') route(); else location.hash = '#/espace/publier'; }
@@ -698,6 +759,7 @@ async function init() {
     if (S) { try { const me = await rpc('app_me', { p_token: S.token }); S.account = me; lsSet('amsn_session', S); } catch (e) { S = null; lsDel('amsn_session'); } }
     loaded = true;
   } catch (e) { loadErr = true; }
+  if (loaded && S) loadAvatars();
   renderTop(); route();
   if (loaded && P.alerts && P.push && pushOk() && Notification.permission === 'granted') syncPush(false).catch(() => {});
 }

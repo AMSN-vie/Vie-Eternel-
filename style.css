@@ -94,3 +94,6 @@ label{display:block;font-size:13px;font-weight:700;color:var(--navy);margin:12px
 .spark{display:flex;align-items:flex-end;gap:6px;margin-top:10px}
 .spark div{flex:1;text-align:center;font-size:11px;color:var(--mut);display:flex;flex-direction:column;justify-content:flex-end}
 .spark i{display:block;width:100%;background:linear-gradient(var(--gold),var(--green));border-radius:4px 4px 0 0;min-height:3px;margin-bottom:3px}
+.avrow{display:flex;gap:12px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
+.av2{position:relative;border-radius:50%;background:var(--sky2);color:var(--navy);display:inline-grid;place-content:center;font-weight:900;overflow:hidden;flex:none}
+.av2 img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
